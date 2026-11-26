@@ -54,7 +54,12 @@ h2{font-size:clamp(1.6rem,7vw,2.45rem);letter-spacing:-.055em;line-height:1}
 #crackLayer:disabled{opacity:.45}
 #orbitStat,#sproutStat{right:112px;width:fit-content;transition:background-color .4s}
 #orbitStat.rec{background:color-mix(in oklch,var(--page-accent,#eb2450) 38%,var(--background,#140509))}
-.ball{position:absolute;top:0;left:0;width:33px;height:33px;border-radius:50%;background:radial-gradient(circle at 34% 26%,var(--foreground,#f8e8ed),var(--page-accent,#eb2450) 30%,var(--background,#140509) 70%);box-shadow:0 0 22px var(--page-accent,#eb2450);pointer-events:none}
+.ball{--ball-ink:var(--page-accent);position:absolute;top:0;left:0;width:33px;height:33px;border-radius:50%;background:radial-gradient(circle at 34% 26%,var(--foreground),var(--ball-ink) 30%,var(--background) 70%);box-shadow:0 0 22px var(--ball-ink);pointer-events:none}
+#rollPad{top:64px;height:calc(100% - 64px)}
+.roll-controls{position:absolute;z-index:3;top:10px;left:12px;display:flex;align-items:center;gap:5px}
+.roll-controls button{min-width:44px;font-size:1.2rem}
+.roll-controls button:disabled{opacity:.4;cursor:default}
+#rollCount{min-width:2.2ch;text-align:center;color:var(--muted-foreground)}
 .track{position:absolute;inset:14px;border:1px dashed var(--border,#542531);border-radius:24px;pointer-events:none;background:radial-gradient(circle,color-mix(in oklch,var(--page-accent,#eb2450) 28%,transparent) 1px,transparent 1px) center/14px 14px}
 #cubeMoves{min-height:2lh;max-width:30ch;font:1rem/1.35 ui-monospace,monospace;overflow-wrap:anywhere}
 @media (max-height:600px){.shell{gap:8px}.intro{min-height:0;margin-bottom:8px}.panel{min-height:200px}}
@@ -123,7 +128,8 @@ h2{font-size:clamp(1.6rem,7vw,2.45rem);letter-spacing:-.055em;line-height:1}
 <span class="caption overlay" id="glitchStat" role="status">200 ефектів</span>
 </section>
 <section class="panel" id="roll" aria-labelledby="modeName" hidden>
-<div class="field pointer" id="rollPad" tabindex="0" aria-label="Поле кульки. Також працюють стрілки клавіатури."><div class="track"></div><span class="ball" id="ball"></span></div>
+<div class="field pointer" id="rollPad" tabindex="0" aria-label="Поле кульок. Торкайся будь-якої кульки, щоб її рухати. Стрілки керують основною кулькою."><div class="track"></div><span class="ball" id="ball"></span></div>
+<div class="roll-controls" role="group" aria-label="Кількість кульок"><button class="small" id="rollRemove" aria-label="Прибрати останню кульку">−</button><span class="meter" id="rollCount" role="status">1</span><button class="small" id="rollAdd" aria-label="Додати кульку">+</button></div>
 <button class="small gyro-toggle" id="rollGyro" aria-pressed="false">Гіроскоп</button>
 </section>
 <section class="panel" id="sprout" aria-labelledby="modeName" hidden>
@@ -170,7 +176,7 @@ const modes = {
   orbit: ['Орбіта', 'Тягни від планети й відпускай, як рогатку. Тап — кругова орбіта. Злиті планети стають важчими.'],
   loop: ['Петля', 'Свайпай за стрілкою: вгору, праворуч, униз, ліворуч. У своєму темпі.'],
   glitch: ['Глітч', 'Торкнись для нового ефекту. Проведи пальцем, щоб лишити слід.'],
-  roll: ['Перекат', 'Підхопи кульку, проведи й відпусти. Вона покотиться за інерцією.'],
+  roll: ['Перекат', 'Підхопи будь-яку кульку й відпусти. Додавай інші: вони відскакують і штовхають одна одну.'],
   sprout: ['Пагін', 'Тримай палець — лоза тягнеться до нього. Кожна має свій колір, а відпустиш — розпуститься бутон іншої форми.'],
   crack: ['Тріщина', 'Тапай по льоду. «+ Шар» затягує екран новим склом поверх, «Скинути» дає чисту плиту.'],
   cube: ['Кубик', 'Пригадай алгоритм 3×3 і відкривай по одному ходу.'],
@@ -205,6 +211,7 @@ function select(id) {
   if (mode === 'orbit') orbitLeave();
   if (mode === 'sprout') sproutLeave();
   if (mode === 'crack') crackStop();
+  if (mode === 'roll') stopRoll();
   mode = id;
   for (const [key, button] of tabs) {
     $(key).hidden = key !== id;
@@ -216,7 +223,7 @@ function select(id) {
   save('mode', id);
   if (id === 'orbit') orbitShow();
   else if (id === 'glitch') paintGlitchField();
-  else if (id === 'roll') { placeBall(); if (gyroEnabled) launchBall(0, 0); }
+  else if (id === 'roll') showRoll();
   else if (id === 'test') sandShow();
   else if (id === 'sprout') sproutShow();
   else if (id === 'crack') crackShow();
@@ -274,83 +281,197 @@ $('cubeNext').onclick = () => { cardIndex = (cardIndex + 1) % algorithms.length;
 $('cubeReveal').onclick = () => { revealed = (revealed + 1) % (algorithms[cardIndex][1].split(' ').length + 1); showCard(); };
 showCard();
 
-const ballState = { x: 0, y: 0, vx: 0, vy: 0, id: null, t: 0, frame: 0, offsetX: 0, offsetY: 0, lastMove: 0 };
 const ballPad = $('rollPad');
-const ballRadius = 16.5;
+const ballRadius = 16.5, ballDiameter = 2 * ballRadius;
+const ballColors = [
+  'var(--page-accent)', 'var(--accent-cyan)', 'var(--accent-lime)', 'var(--accent-purple)',
+  'color-mix(in oklch,var(--accent-crimson) 70%,var(--accent-lime))',
+  'color-mix(in oklch,var(--foreground) 75%,var(--muted-foreground))',
+  'color-mix(in oklch,var(--accent-lime) 68%,var(--accent-crimson))',
+  'color-mix(in oklch,var(--accent-cyan) 45%,var(--foreground))'
+];
+const balls = [];
+let rollFrame = 0, rollTime = 0, rollDrag = null;
 function clamp(value, low, high) { return Math.max(low, Math.min(high, value)); }
-function drawBall() { $('ball').style.transform = 'translate(' + (ballState.x - ballRadius) + 'px,' + (ballState.y - ballRadius) + 'px)'; }
-function placeBall() {
-  cancelAnimationFrame(ballState.frame);
-  Object.assign(ballState, { x: ballPad.clientWidth / 2, y: ballPad.clientHeight / 2, vx: 0, vy: 0, t: 0 });
-  drawBall();
+function makeBall(el, x, y) {
+  el.style.setProperty('--ball-ink', ballColors[balls.length]);
+  const b = {el, x, y, vx:0, vy:0};
+  balls.push(b);
+  return b;
 }
-function moveBall(x, y) {
-  const state = ballState;
-  state.x = clamp(x, ballRadius, ballPad.clientWidth - ballRadius);
-  state.y = clamp(y, ballRadius, ballPad.clientHeight - ballRadius);
-  drawBall();
+function drawRoll() {
+  for (const b of balls) b.el.style.transform = 'translate(' + (b.x-ballRadius) + 'px,' + (b.y-ballRadius) + 'px)';
 }
-function rollBall(now) {
-  if (mode !== 'roll' || ballState.id !== null) return;
-  const state = ballState;
-  const dt = state.t ? clamp(now - state.t, 1, 33) : 16;
-  state.t = now;
-  if (gyroEnabled) { state.vx += gravity.x * dt * .0018; state.vy += gravity.y * dt * .0018; }
-  state.vx = clamp(state.vx, -2.7, 2.7);
-  state.vy = clamp(state.vy, -2.7, 2.7);
-  const x = state.x + state.vx * dt;
-  const y = state.y + state.vy * dt;
-  if (x < ballRadius || x > ballPad.clientWidth - ballRadius) state.vx *= -.68;
-  if (y < ballRadius || y > ballPad.clientHeight - ballRadius) state.vy *= -.68;
-  moveBall(x, y);
-  const drag = Math.pow(.93, dt / 16);
-  state.vx *= drag;
-  state.vy *= drag;
-  if (gyroEnabled || Math.hypot(state.vx, state.vy) > .015) state.frame = requestAnimationFrame(rollBall);
+function rollBounds(b, bounce = false) {
+  const maxX = Math.max(ballRadius, ballPad.clientWidth-ballRadius);
+  const maxY = Math.max(ballRadius, ballPad.clientHeight-ballRadius);
+  if (bounce && ((b.x < ballRadius && b.vx < 0) || (b.x > maxX && b.vx > 0))) b.vx *= -.68;
+  if (bounce && ((b.y < ballRadius && b.vy < 0) || (b.y > maxY && b.vy > 0))) b.vy *= -.68;
+  b.x = clamp(b.x,ballRadius,maxX); b.y = clamp(b.y,ballRadius,maxY);
 }
-function launchBall(vx, vy) {
-  const state = ballState;
-  cancelAnimationFrame(state.frame);
-  Object.assign(state, { vx, vy, t: 0 });
-  state.frame = requestAnimationFrame(rollBall);
+function capBall(b) {
+  const speed = Math.hypot(b.vx,b.vy);
+  if (speed > 2.7) { b.vx *= 2.7/speed; b.vy *= 2.7/speed; }
 }
-ballPad.onpointerdown = (event) => {
-  if (!event.isPrimary || event.button !== 0) return;
-  const state = ballState;
-  const bounds = ballPad.getBoundingClientRect();
-  const x = event.clientX - bounds.left;
-  const y = event.clientY - bounds.top;
-  if (Math.hypot(x - state.x, y - state.y) > 39) {
-    launchBall(clamp((x - state.x) / 125, -2, 2), clamp((y - state.y) / 125, -2, 2));
-    return;
+// Equal-mass circle contacts. The held ball acts as a kinematic collider.
+function rollContacts() {
+  for (let pass=0; pass<4; pass++) {
+    for (let i=0; i<balls.length; i++) for (let j=i+1; j<balls.length; j++) {
+      const a=balls[i], b=balls[j];
+      const dx=b.x-a.x, dy=b.y-a.y, d=Math.hypot(dx,dy);
+      if (d >= ballDiameter) continue;
+      const nx=d ? dx/d : 1, ny=d ? dy/d : 0;
+      const wa=rollDrag?.ball===a ? 0 : 1, wb=rollDrag?.ball===b ? 0 : 1;
+      const weight=wa+wb;
+      const overlap=(ballDiameter-d)/weight;
+      a.x-=nx*overlap*wa; a.y-=ny*overlap*wa;
+      b.x+=nx*overlap*wb; b.y+=ny*overlap*wb;
+      const approach=(b.vx-a.vx)*nx+(b.vy-a.vy)*ny;
+      if (approach < 0) {
+        const impulse=-1.84*approach/weight;
+        a.vx-=nx*impulse*wa; a.vy-=ny*impulse*wa;
+        b.vx+=nx*impulse*wb; b.vy+=ny*impulse*wb;
+        capBall(a); capBall(b);
+      }
+    }
+    for (const b of balls) rollBounds(b);
   }
-  cancelAnimationFrame(state.frame);
-  Object.assign(state, { id: event.pointerId, offsetX: state.x - x, offsetY: state.y - y, vx: 0, vy: 0, lastMove: event.timeStamp });
-  ballPad.setPointerCapture(event.pointerId);
+}
+function rollKick() {
+  if (mode === 'roll' && !rollFrame) {
+    rollTime=0; rollFrame=requestAnimationFrame(rollTick);
+  }
+}
+function rollTick(now) {
+  rollFrame=0;
+  if (mode !== 'roll') return;
+  const dt=rollTime ? clamp(now-rollTime,0,40) : 16;
+  rollTime=now;
+  const held=rollDrag?.ball;
+  if (held && now-rollDrag.lastMove>100) held.vx=held.vy=0;
+  // Small substeps prevent fast balls crossing one another at low FPS.
+  const steps=Math.max(1,Math.ceil(dt/4)), h=dt/steps;
+  for (let i=0;i<steps;i++) {
+    for (const b of balls) {
+      if (b===held) continue;
+      if (gyroEnabled) { b.vx+=gravity.x*h*.0018; b.vy+=gravity.y*h*.0018; }
+      capBall(b);
+      b.x+=b.vx*h; b.y+=b.vy*h;
+      rollBounds(b,true);
+      const drag=Math.pow(.93,h/16);
+      b.vx*=drag; b.vy*=drag;
+    }
+    rollContacts();
+  }
+  drawRoll();
+  if (gyroEnabled || held || balls.some(b=>Math.hypot(b.vx,b.vy)>.015)) {
+    rollFrame=requestAnimationFrame(rollTick);
+  } else {
+    for (const b of balls) b.vx=b.vy=0;
+    rollTime=0;
+  }
+}
+function updateRollControls() {
+  $('rollCount').textContent=String(balls.length);
+  $('rollRemove').disabled=balls.length<=1;
+  $('rollAdd').disabled=balls.length>=ballColors.length;
+}
+function rollSpawn() {
+  // Pick the point with the most clearance; never spawn inside another ball.
+  let best=null, clearance=ballDiameter;
+  for (let y=ballRadius+2;y<=ballPad.clientHeight-ballRadius-2;y+=ballRadius) {
+    for (let x=ballRadius+2;x<=ballPad.clientWidth-ballRadius-2;x+=ballRadius) {
+      const d=Math.min(...balls.map(b=>Math.hypot(b.x-x,b.y-y)));
+      if (d>=clearance) { best={x,y}; clearance=d; }
+    }
+  }
+  return best;
+}
+function showRoll() {
+  if (!balls.length) makeBall($('ball'),ballPad.clientWidth/2,ballPad.clientHeight/2);
+  resizeRoll();
+  if (gyroEnabled) rollKick();
+}
+function resizeRoll() {
+  for (const b of balls) rollBounds(b);
+  rollContacts(); drawRoll(); updateRollControls();
+  rollKick();
+}
+function stopRoll() {
+  cancelAnimationFrame(rollFrame); rollFrame=rollTime=0;
+  if (rollDrag) {
+    const id=rollDrag.id; rollDrag=null;
+    if (ballPad.hasPointerCapture(id)) ballPad.releasePointerCapture(id);
+  }
+  for (const b of balls) b.vx=b.vy=0;
+}
+$('rollAdd').onclick=()=>{
+  if (balls.length>=ballColors.length) return;
+  const pos=rollSpawn();
+  if (!pos) return;
+  const el=document.createElement('span');
+  el.className='ball'; ballPad.append(el);
+  makeBall(el,pos.x,pos.y);
+  drawRoll(); updateRollControls(); rollKick();
+  console.debug('[thumb.roll]',{event:'ball_added',count:balls.length});
 };
-ballPad.onpointermove = (event) => {
-  const state = ballState;
-  if (state.id !== event.pointerId) return;
-  const bounds = ballPad.getBoundingClientRect();
-  const { x, y } = state;
-  moveBall(event.clientX - bounds.left + state.offsetX, event.clientY - bounds.top + state.offsetY);
-  const dt = clamp(event.timeStamp - state.lastMove, 8, 100);
-  state.vx = .35 * state.vx + .65 * clamp((state.x - x) / dt, -2.4, 2.4);
-  state.vy = .35 * state.vy + .65 * clamp((state.y - y) / dt, -2.4, 2.4);
-  state.lastMove = event.timeStamp;
+$('rollRemove').onclick=()=>{
+  if (balls.length<=1) return;
+  const b=balls[balls.length-1];
+  if (rollDrag?.ball===b) {
+    const id=rollDrag.id; rollDrag=null;
+    if (ballPad.hasPointerCapture(id)) ballPad.releasePointerCapture(id);
+  }
+  balls.pop(); b.el.remove();
+  updateRollControls(); rollKick();
+  console.debug('[thumb.roll]',{event:'ball_removed',count:balls.length});
 };
-ballPad.onpointerup = (event) => {
-  const state = ballState;
-  if (state.id !== event.pointerId) return;
-  state.id = null;
-  if (event.timeStamp - state.lastMove < 100) launchBall(state.vx, state.vy);
+function rollPoint(event) {
+  const rect=ballPad.getBoundingClientRect();
+  return {x:event.clientX-rect.left,y:event.clientY-rect.top};
+}
+ballPad.onpointerdown=event=>{
+  if (!event.isPrimary || event.button!==0 || rollDrag || !balls.length) return;
+  const {x,y}=rollPoint(event);
+  const b=balls.reduce((a,b)=>Math.hypot(a.x-x,a.y-y)<=Math.hypot(b.x-x,b.y-y)?a:b);
+  if (Math.hypot(x-b.x,y-b.y)>39) {
+    b.vx=clamp((x-b.x)/125,-2,2); b.vy=clamp((y-b.y)/125,-2,2);
+    rollKick(); return;
+  }
+  b.vx=b.vy=0;
+  rollDrag={ball:b,id:event.pointerId,offsetX:b.x-x,offsetY:b.y-y,lastMove:performance.now()};
+  ballPad.setPointerCapture(event.pointerId); rollKick();
 };
-ballPad.onlostpointercapture = () => { ballState.id = null; };
-ballPad.onkeydown = (event) => {
-  const index = directions.indexOf(event.key);
-  if (index < 0) return;
+ballPad.onpointermove=event=>{
+  const g=rollDrag;
+  if (!g || g.id!==event.pointerId) return;
+  const b=g.ball, p=rollPoint(event), now=performance.now();
+  const x=clamp(p.x+g.offsetX,ballRadius,Math.max(ballRadius,ballPad.clientWidth-ballRadius));
+  const y=clamp(p.y+g.offsetY,ballRadius,Math.max(ballRadius,ballPad.clientHeight-ballRadius));
+  const dx=x-b.x, dy=y-b.y, dt=clamp(now-g.lastMove,8,100);
+  b.vx=.35*b.vx+.65*clamp(dx/dt,-2.4,2.4);
+  b.vy=.35*b.vy+.65*clamp(dy/dt,-2.4,2.4); capBall(b);
+  g.lastMove=now;
+  // Sweep the dragged ball too, even if a pointer event jumps across the field.
+  const steps=Math.max(1,Math.ceil(Math.hypot(dx,dy)/8));
+  for(let i=0;i<steps;i++) { b.x+=dx/steps; b.y+=dy/steps; rollContacts(); }
+  drawRoll(); rollKick();
+};
+function finishRollDrag(event, fling) {
+  const g=rollDrag;
+  if (!g || g.id!==event.pointerId) return;
+  rollDrag=null;
+  if (!fling || performance.now()-g.lastMove>=100) g.ball.vx=g.ball.vy=0;
+  rollKick(); updateRollControls();
+}
+ballPad.onpointerup=event=>finishRollDrag(event,true);
+ballPad.onpointercancel=event=>finishRollDrag(event,false);
+ballPad.onlostpointercapture=event=>finishRollDrag(event,false);
+ballPad.onkeydown=event=>{
+  const index=directions.indexOf(event.key);
+  if (index<0 || !balls.length || rollDrag?.ball===balls[0]) return;
   event.preventDefault();
-  launchBall([0, 1, 0, -1][index], [-1, 0, 1, 0][index]);
+  balls[0].vx=[0,1,0,-1][index]; balls[0].vy=[-1,0,1,0][index]; rollKick();
 };
 
 const canvas = $('glitchPad');
@@ -748,7 +869,7 @@ new ResizeObserver(() => {
   if (mode === 'glitch') {
     if (reduced.matches && marks.length) showGlitch(performance.now());
     else if (!glitchFrame) paintGlitchField();
-  } else if (mode === 'roll') moveBall(ballState.x, ballState.y);
+  } else if (mode === 'roll') resizeRoll();
 }).observe($('orbit').parentElement);
 
 const sandCv = $('sandPad');
@@ -788,7 +909,7 @@ function onOrientation(event) {
   const radians = angle * Math.PI / 180;
   gravity.x = clamp(gx * Math.cos(radians) - gy * Math.sin(radians), -1, 1);
   gravity.y = clamp(gx * Math.sin(radians) + gy * Math.cos(radians), -1, 1);
-  if (mode === 'roll' && !ballState.frame && ballState.id === null) launchBall(0, 0);
+  if (mode === 'roll') rollKick();
   if (mode === 'test') { sandIdleFrames=0; sandKick(); }
 }
 async function toggleGyro() {
@@ -815,7 +936,7 @@ async function toggleGyro() {
     window.addEventListener('deviceorientation', onOrientation);
     void lockGyroOrientation();
     updateGyroUI();
-    if (mode === 'roll') launchBall(0, 0);
+    if (mode === 'roll') rollKick();
     if (mode === 'test') { sandIdleFrames=0; sandKick(); }
   } catch {
     alert('Не вдалося отримати доступ до датчиків нахилу.');
